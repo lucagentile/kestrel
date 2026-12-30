@@ -36,6 +36,7 @@
 | **SQL Server / MSSQL** | SQL console, Windows Auth & SQL Auth, ER diagrams, row counts, server/database principals, linked servers |
 | **MySQL / MariaDB** | SQL console, database and table browser, inline cell editing, read-only mode, query cancellation |
 | **MongoDB** | Find & aggregation pipelines, table & Extended JSON views, document CRUD, Atlas SRV & replica sets |
+| **Elasticsearch** | Browse indices, aliases & data streams, Query DSL search with sort, field selection & paging (read-only), password or API key sign-in |
 | **Redis** | Key browser, scanner, inspector, command runner |
 | **RabbitMQ** | Queues, exchanges, bindings, message peek/publish |
 | **Kubernetes** | Resources, live pod logs, embedded ConPTY/PTY terminal with isolated `KUBECONFIG`, external terminal launcher |

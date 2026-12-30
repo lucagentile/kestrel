@@ -17,6 +17,7 @@ body:
         - SQL Server / MSSQL
         - MySQL / MariaDB
         - MongoDB
+        - Elasticsearch
         - Redis
         - RabbitMQ
         - Kubernetes

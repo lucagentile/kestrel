@@ -102,6 +102,8 @@ pub mod services {
     pub const JENKINS_PATH: &str = "icons/services/jenkins.svg";
     /// Asset path of the MongoDB green leaf.
     pub const MONGODB_PATH: &str = "icons/services/mongodb.svg";
+    /// Asset path of the Elasticsearch bars.
+    pub const ELASTICSEARCH_PATH: &str = "icons/services/elasticsearch.svg";
 
     /// Raw bytes of the PostgreSQL mark.
     pub const POSTGRES_SVG: &[u8] = include_bytes!("../assets/services/postgres.svg");
@@ -121,9 +123,11 @@ pub mod services {
     pub const JENKINS_SVG: &[u8] = include_bytes!("../assets/services/jenkins.svg");
     /// Raw bytes of the MongoDB mark.
     pub const MONGODB_SVG: &[u8] = include_bytes!("../assets/services/mongodb.svg");
+    /// Raw bytes of the Elasticsearch mark.
+    pub const ELASTICSEARCH_SVG: &[u8] = include_bytes!("../assets/services/elasticsearch.svg");
 
     /// Every service brand asset paired with its path, in [`ServiceKind::ALL`] order.
-    pub const ALL: [(&str, &[u8]); 9] = [
+    pub const ALL: [(&str, &[u8]); 10] = [
         (POSTGRES_PATH, POSTGRES_SVG),
         (MSSQL_PATH, MSSQL_SVG),
         (MYSQL_PATH, MYSQL_SVG),
@@ -133,6 +137,7 @@ pub mod services {
         (MINIO_PATH, MINIO_SVG),
         (JENKINS_PATH, JENKINS_SVG),
         (MONGODB_PATH, MONGODB_SVG),
+        (ELASTICSEARCH_PATH, ELASTICSEARCH_SVG),
     ];
 }
 
@@ -184,6 +189,7 @@ pub fn service_icon(kind: ServiceKind) -> Lucide {
         ServiceKind::RabbitMq => Lucide::Network,
         ServiceKind::Minio => Lucide::HardDrive,
         ServiceKind::Jenkins => Lucide::Bot,
+        ServiceKind::Elasticsearch => Lucide::Search,
     }
 }
 
@@ -199,6 +205,7 @@ pub fn service_icon_path(kind: ServiceKind) -> &'static str {
         ServiceKind::Minio => services::MINIO_PATH,
         ServiceKind::Jenkins => services::JENKINS_PATH,
         ServiceKind::MongoDb => services::MONGODB_PATH,
+        ServiceKind::Elasticsearch => services::ELASTICSEARCH_PATH,
     }
 }
 

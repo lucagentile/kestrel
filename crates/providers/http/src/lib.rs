@@ -90,6 +90,15 @@ impl HttpTarget {
         profile: &ConnectionProfile,
         secrets: &dyn SecretStore,
     ) -> CoreResult<Self> {
+        let mut target = Self::endpoint(profile)?;
+        target.auth = resolve_auth(profile, secrets)?;
+        Ok(target)
+    }
+
+    /// Resolves only the endpoint of `profile`, following the rules of [`Self::from_profile`].
+    ///
+    /// For services whose credentials are optional or are not sent as Basic authentication.
+    pub fn endpoint(profile: &ConnectionProfile) -> CoreResult<Self> {
         let raw = profile.host.trim();
         if raw.is_empty() {
             return Err(CoreError::InvalidProfile(
@@ -147,7 +156,7 @@ impl HttpTarget {
         Ok(Self {
             base_url,
             host_header,
-            auth: resolve_auth(profile, secrets)?,
+            auth: None,
         })
     }
 }
@@ -162,6 +171,18 @@ fn client_builder() -> reqwest::ClientBuilder {
 /// Builds the shared HTTP client used by every provider.
 pub fn build_client() -> CoreResult<reqwest::Client> {
     client_builder().build().map_err(map_reqwest_error)
+}
+
+/// Builds an HTTP client that never follows redirects.
+///
+/// A redirect may resend a request body to another endpoint of the server. Pass `false` for
+/// `verify_certificate` only when the user chose [`kestrel_core::TlsMode::Require`].
+pub fn build_client_without_redirects(verify_certificate: bool) -> CoreResult<reqwest::Client> {
+    client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(!verify_certificate)
+        .build()
+        .map_err(map_reqwest_error)
 }
 
 /// Builds an HTTP client with an in-memory cookie store.

@@ -897,7 +897,7 @@ impl ObjectExplorer {
                         .profiles
                         .read(cx)
                         .profile(id)
-                        .is_some_and(|profile| profile.kind == ServiceKind::MongoDb)
+                        .is_some_and(|profile| profile.kind.is_document())
                     || self
                         .connections
                         .read(cx)

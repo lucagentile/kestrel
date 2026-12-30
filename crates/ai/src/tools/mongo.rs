@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kestrel_core::{
-    ApprovalKind, CollectionType, DocumentFindRequest, DocumentPage, DocumentProvider, Environment,
+    ApprovalKind, CollectionType, CoreError, DocumentFindRequest, DocumentPage, DocumentProvider,
+    Environment, ServiceKind,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -28,6 +29,14 @@ async fn provider_for(
     state: &Arc<ToolRunState>,
     cancel: &CancellationToken,
 ) -> Result<Arc<dyn DocumentProvider>, ToolError> {
+    // Other services are document providers too, but these tools speak MongoDB's query language.
+    if scoped.profile.kind != ServiceKind::MongoDb {
+        let error = CoreError::Provider(format!(
+            "connection `{}` is not a MongoDB connection",
+            scoped.alias
+        ));
+        return Err(ToolError::from_core(error, cancel));
+    }
     state
         .sessions
         .document_for(scoped)

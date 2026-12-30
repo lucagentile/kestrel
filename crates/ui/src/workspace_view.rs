@@ -259,7 +259,7 @@ pub(crate) fn panel_flavor_for(kind: ServiceKind, provider_registered: bool) -> 
         ServiceKind::RabbitMq => PanelFlavor::Queue,
         ServiceKind::Minio => PanelFlavor::Bucket,
         ServiceKind::Jenkins => PanelFlavor::CiCd,
-        ServiceKind::MongoDb => PanelFlavor::Document,
+        ServiceKind::MongoDb | ServiceKind::Elasticsearch => PanelFlavor::Document,
         ServiceKind::Kubernetes => PanelFlavor::Generic,
     }
 }
@@ -1700,11 +1700,12 @@ impl WorkspaceView {
             ("Completions", shortcuts::label(shortcuts::SHOW_COMPLETIONS)),
             ("Toggle theme", shortcuts::label(shortcuts::TOGGLE_THEME)),
         ];
-        const BRAND_STRIP: [ServiceKind; 9] = [
+        const BRAND_STRIP: [ServiceKind; 10] = [
             ServiceKind::Postgres,
             ServiceKind::Mssql,
             ServiceKind::MySql,
             ServiceKind::MongoDb,
+            ServiceKind::Elasticsearch,
             ServiceKind::Redis,
             ServiceKind::RabbitMq,
             ServiceKind::Kubernetes,
@@ -3916,7 +3917,7 @@ impl WorkspaceView {
         self.profiles
             .update(cx, |model, cx| model.select(Some(id), cx));
 
-        if profile.kind == ServiceKind::MongoDb {
+        if profile.kind.is_document() {
             let mut candidates: Vec<(String, PanelId, bool)> = self
                 .mongo_panels
                 .iter()
@@ -6039,6 +6040,10 @@ mod tests {
             panel_flavor_for(ServiceKind::MongoDb, true),
             PanelFlavor::Document,
             "MongoDB opens the document collection panel"
+        );
+        assert_eq!(
+            panel_flavor_for(ServiceKind::Elasticsearch, true),
+            PanelFlavor::Document
         );
     }
 

@@ -2700,13 +2700,14 @@ impl DocumentProvider for FakeMongo {
 }
 
 struct FakeMongoFactory {
+    kind: ServiceKind,
     shared: Arc<Mutex<FakeMongoState>>,
 }
 
 #[async_trait]
 impl ProviderFactory for FakeMongoFactory {
     fn kind(&self) -> ServiceKind {
-        ServiceKind::MongoDb
+        self.kind
     }
 
     async fn connect(
@@ -4645,6 +4646,7 @@ async fn mongo_metadata_tools_list_databases_collections_and_indexes() {
         env,
         vec![profile],
         vec![Arc::new(FakeMongoFactory {
+            kind: ServiceKind::MongoDb,
             shared: mongo_state.clone(),
         })],
     );
@@ -4757,6 +4759,7 @@ async fn mongo_list_indexes_omits_partial_filter_when_never_send_row_values() {
         env,
         vec![profile],
         vec![Arc::new(FakeMongoFactory {
+            kind: ServiceKind::MongoDb,
             shared: mongo_state.clone(),
         })],
     );
@@ -4816,6 +4819,7 @@ async fn never_send_row_values_blocks_mongo_find_before_provider_calls() {
         env,
         vec![profile],
         vec![Arc::new(FakeMongoFactory {
+            kind: ServiceKind::MongoDb,
             shared: mongo_state.clone(),
         })],
     );
@@ -4872,6 +4876,7 @@ async fn mongo_find_rejects_forbidden_operators_before_provider_or_approval() {
         env,
         vec![profile],
         vec![Arc::new(FakeMongoFactory {
+            kind: ServiceKind::MongoDb,
             shared: mongo_state.clone(),
         })],
     );
@@ -4938,6 +4943,43 @@ async fn mongo_find_rejects_forbidden_operators_before_provider_or_approval() {
 }
 
 #[tokio::test]
+async fn mongo_tools_never_reach_an_elasticsearch_connection() {
+    let env = Environment::Dev;
+    let state = Arc::new(Mutex::new(FakeMongoState::new(&["app"])));
+    let factory = |kind| -> Arc<dyn ProviderFactory> {
+        Arc::new(FakeMongoFactory {
+            kind,
+            shared: state.clone(),
+        })
+    };
+    let (scope, registry) = build_infra_scope(
+        env,
+        vec![
+            infra_profile("Search", ServiceKind::Elasticsearch, env),
+            infra_profile("MongoDB", ServiceKind::MongoDb, env),
+        ],
+        vec![
+            factory(ServiceKind::Elasticsearch),
+            factory(ServiceKind::MongoDb),
+        ],
+    );
+    let transport = FakeTransport::chats(vec![
+        assistant_tools(&[(
+            "call_1",
+            "mongo_find",
+            json!({"connection":"c1","database":"app","collection":"users"}),
+        )]),
+        assistant_text("Not possible."),
+    ]);
+    let request = make_request("Read users", scope, registry);
+    let (_, events) = run_with_events(transport, request, ToolCallingSupport::Native).await;
+    assert!(failed_messages(&events)[0].contains("not a MongoDB connection"));
+    let state = state.lock().unwrap();
+    assert_eq!(state.find_calls, 0);
+    assert!(state.connected_read_only.is_empty());
+}
+
+#[tokio::test]
 async fn mongo_find_defaults_and_clamps_limit() {
     let env = Environment::Dev;
     let profile = infra_profile("MongoDB", ServiceKind::MongoDb, env);
@@ -4946,6 +4988,7 @@ async fn mongo_find_defaults_and_clamps_limit() {
         env,
         vec![profile],
         vec![Arc::new(FakeMongoFactory {
+            kind: ServiceKind::MongoDb,
             shared: mongo_state.clone(),
         })],
     );
@@ -5014,6 +5057,7 @@ async fn prod_mongo_find_requires_prod_data_read_approval_and_redacts_nested_fie
         env,
         vec![profile],
         vec![Arc::new(FakeMongoFactory {
+            kind: ServiceKind::MongoDb,
             shared: mongo_state.clone(),
         })],
     );

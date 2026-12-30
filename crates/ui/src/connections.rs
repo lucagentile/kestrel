@@ -559,7 +559,7 @@ impl ConnectionManager {
             || matches!(
                 &session.state,
                 SessionState::Ready { connection, .. }
-                    if connection.kind() == ServiceKind::MongoDb
+                    if connection.kind().is_document()
             )
         {
             return status_of(&session.state);
@@ -848,7 +848,7 @@ impl ConnectionManager {
 
         let catalog = self.sessions.get(&id).map(|session| &session.catalog);
         // Document providers (MongoDB) serve all databases through the primary client/session.
-        if profile.kind == ServiceKind::MongoDb
+        if profile.kind.is_document()
             || catalog.is_some_and(|catalog| catalog.supports_documents)
             || is_primary_database(&profile, catalog, &database)
         {
@@ -1080,7 +1080,7 @@ impl ConnectionManager {
                 .profiles
                 .read(cx)
                 .profile(id)
-                .is_some_and(|profile| profile.kind == ServiceKind::MongoDb);
+                .is_some_and(|profile| profile.kind.is_document());
         if supports_documents {
             // MongoDB serves every database from the primary client/session; never fall through to
             // opening a secondary SQL session for it.
@@ -1480,7 +1480,7 @@ impl ConnectionManager {
                 .profiles
                 .read(cx)
                 .profile(id)
-                .is_some_and(|profile| profile.kind == ServiceKind::MongoDb);
+                .is_some_and(|profile| profile.kind.is_document());
         if supports_documents {
             // MongoDB collection metadata comes from the primary document session; never fall
             // through to opening a secondary SQL session for it.
@@ -2218,7 +2218,8 @@ fn implicit_default_database(kind: ServiceKind) -> Option<&'static str> {
         | ServiceKind::RabbitMq
         | ServiceKind::Minio
         | ServiceKind::Jenkins
-        | ServiceKind::MongoDb => None,
+        | ServiceKind::MongoDb
+        | ServiceKind::Elasticsearch => None,
     }
 }
 

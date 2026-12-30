@@ -1,4 +1,6 @@
-//! MongoDB collection browser, aggregation pipeline runner and document editor.
+//! Document collection browser, aggregation pipeline runner and document editor.
+//!
+//! Elasticsearch uses the same browser without the pipeline runner and the editor.
 //!
 //! The panel borrows the [`DocumentProvider`] capability from [`ConnectionManager`] and never
 //! opens a MongoDB connection itself. Every asynchronous operation is guarded by a sequence
@@ -207,21 +209,29 @@ impl MongoPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let read_only = profile.read_only;
+        let (filter_hint, sort_hint, projection_hint) = match profile.kind {
+            ServiceKind::Elasticsearch => (
+                r#"{ "match": { "field": "text" } }"#,
+                r#"{ "field": "desc" }"#,
+                r#"{ "includes": ["field"] }"#,
+            ),
+            _ => ("{}", r#"{ "_id": -1 }"#, "{}"),
+        };
         let filter_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("{}")
+                .placeholder(filter_hint)
                 .default_value(filter)
                 .clean_on_escape()
         });
         let sort_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("{ \"_id\": -1 }")
+                .placeholder(sort_hint)
                 .default_value(sort)
                 .clean_on_escape()
         });
         let projection_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("{}")
+                .placeholder(projection_hint)
                 .default_value(projection)
                 .clean_on_escape()
         });
@@ -283,6 +293,7 @@ impl MongoPanel {
             needs_connect: false,
             _subscriptions: Vec::new(),
         };
+        this.leave_unsupported_mode();
         this.subscribe(window, cx);
         let id = this.profile.id;
         connections.update(cx, |manager, _| manager.add_lease(id));
@@ -514,7 +525,12 @@ impl MongoPanel {
     }
 
     /// Focus context for the AI Copilot.
+    ///
+    /// The Copilot's document tools only support MongoDB.
     pub fn agent_focus(&self) -> AgentFocus {
+        if !self.supports_editing() {
+            return AgentFocus::General;
+        }
         AgentFocus::Document {
             connection: self.profile.id,
             database: self.database.clone(),
@@ -532,6 +548,7 @@ impl MongoPanel {
         self.read_only = profile.read_only;
         self.profile = profile;
         self.missing = false;
+        self.leave_unsupported_mode();
         if endpoint_changed {
             self.stop_tasks(cx);
             self.documents.clear();
@@ -604,6 +621,18 @@ impl MongoPanel {
         self.connections.read(cx).status(self.profile.id)
     }
 
+    /// Whether documents can be written and pipelines can run on this service.
+    fn supports_editing(&self) -> bool {
+        self.profile.kind == ServiceKind::MongoDb
+    }
+
+    /// Returns to Find when a profile that was edited or restored cannot run pipelines.
+    fn leave_unsupported_mode(&mut self) {
+        if !self.supports_editing() {
+            self.mode = MongoTabMode::Find;
+        }
+    }
+
     fn is_view(&self) -> bool {
         matches!(self.collection_type, CollectionType::View)
     }
@@ -633,6 +662,7 @@ impl MongoPanel {
 
     fn can_new_document(&self) -> bool {
         !self.missing
+            && self.supports_editing()
             && !self.effective_read_only()
             && self.database.is_some()
             && self.collection.is_some()
@@ -641,6 +671,7 @@ impl MongoPanel {
 
     fn can_edit_document(&self, cx: &App) -> bool {
         !self.missing
+            && self.supports_editing()
             && !self.effective_read_only()
             && !self.is_view()
             && !self.aggregate_results_visible()
@@ -711,7 +742,16 @@ impl MongoPanel {
             if text.trim().is_empty() {
                 continue;
             }
-            validate_document_json(&text).map_err(|error| format!("{label}: {error}"))?;
+            // Elasticsearch also accepts lists, names and `false` for sort and `_source`.
+            let any_json = self.profile.kind == ServiceKind::Elasticsearch && label != "Filter";
+            let checked = if any_json {
+                serde_json::from_str::<Value>(&text)
+                    .map(drop)
+                    .map_err(|error| format!("Invalid JSON: {error}"))
+            } else {
+                validate_document_json(&text)
+            };
+            checked.map_err(|error| format!("{label}: {error}"))?;
         }
         Ok(())
     }
@@ -875,7 +915,7 @@ impl MongoPanel {
 
     fn apply_page(&mut self, page: DocumentPage, mode: MongoTabMode, cx: &mut Context<Self>) {
         self.documents = page.documents;
-        let result = tabular_result_from_documents(&self.documents);
+        let result = tabular_result_from_documents(&self.documents, self.profile.kind);
         self.table.set_result(Arc::new(result), cx);
         self.table.set_read_only(true, cx);
         self.has_more = page.has_more;
@@ -1628,6 +1668,7 @@ impl MongoPanel {
         let can_edit = self.can_edit_document(cx) && !self.running && !self.mutating;
         let can_delete = self.can_delete_document(cx) && !self.running && !self.mutating;
         let can_new = self.can_new_document() && !self.running && !self.mutating;
+        let editing = self.supports_editing();
 
         let header = h_flex()
             .id("mongo-header")
@@ -1642,7 +1683,7 @@ impl MongoPanel {
             .bg(toolbar_bg)
             .border_b_1()
             .border_color(theme.border)
-            .child(service_brand_icon(ServiceKind::MongoDb, px(16.)))
+            .child(service_brand_icon(self.profile.kind, px(16.)))
             .child(
                 div()
                     .flex_shrink_0()
@@ -1698,8 +1739,10 @@ impl MongoPanel {
             .items_center()
             .border_b_1()
             .border_color(theme.border)
-            .child(self.tab_button(MongoTabMode::Find, cx))
-            .child(self.tab_button(MongoTabMode::Aggregate, cx))
+            .when(editing, |this| {
+                this.child(self.tab_button(MongoTabMode::Find, cx))
+                    .child(self.tab_button(MongoTabMode::Aggregate, cx))
+            })
             .child(
                 Button::new("mongo-run")
                     .debug_selector(|| "mongo-run".to_string())
@@ -1729,42 +1772,46 @@ impl MongoPanel {
             .child(div().flex_1().min_w_0())
             .child(self.view_button(ResultView::Table, "Table", "mongo-view-table", cx))
             .child(self.view_button(ResultView::Json, "JSON", "mongo-view-json", cx))
-            .child(
-                Button::new("mongo-new")
-                    .debug_selector(|| "mongo-new".to_string())
-                    .ghost()
-                    .small()
-                    .label("New")
-                    .disabled(!can_new)
-                    .tooltip("Insert a new document")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_new_document(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("mongo-edit")
-                    .debug_selector(|| "mongo-edit".to_string())
-                    .ghost()
-                    .small()
-                    .label("Edit")
-                    .disabled(!can_edit)
-                    .tooltip("Edit the selected document")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_edit_document(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("mongo-delete")
-                    .debug_selector(|| "mongo-delete".to_string())
-                    .danger()
-                    .ghost()
-                    .small()
-                    .icon(Lucide::Trash)
-                    .label("Delete")
-                    .disabled(!can_delete)
-                    .tooltip("Delete the selected document")
-                    .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
-            )
+            .when(editing, |this| {
+                this.child(
+                    Button::new("mongo-new")
+                        .debug_selector(|| "mongo-new".to_string())
+                        .ghost()
+                        .small()
+                        .label("New")
+                        .disabled(!can_new)
+                        .tooltip("Insert a new document")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_new_document(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("mongo-edit")
+                        .debug_selector(|| "mongo-edit".to_string())
+                        .ghost()
+                        .small()
+                        .label("Edit")
+                        .disabled(!can_edit)
+                        .tooltip("Edit the selected document")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_edit_document(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("mongo-delete")
+                        .debug_selector(|| "mongo-delete".to_string())
+                        .danger()
+                        .ghost()
+                        .small()
+                        .icon(Lucide::Trash)
+                        .label("Delete")
+                        .disabled(!can_delete)
+                        .tooltip("Delete the selected document")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.delete_selected(window, cx)),
+                        ),
+                )
+            })
             .when(self.running || self.mutating, |this| {
                 this.child(Spinner::new().xsmall())
             });
@@ -1973,7 +2020,7 @@ impl MongoPanel {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(service_brand_icon(ServiceKind::MongoDb, px(36.)))
+            .child(service_brand_icon(self.profile.kind, px(36.)))
             .child(
                 div()
                     .text_sm()
@@ -1986,9 +2033,11 @@ impl MongoPanel {
                     .max_w(px(420.))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(
-                        "Pick a collection from the Explorer to browse documents, run aggregations and edit records.",
-                    ),
+                    .child(if self.supports_editing() {
+                        "Pick a collection from the Explorer to browse documents, run aggregations and edit records."
+                    } else {
+                        "Pick an index, alias or data stream from the Explorer to browse and search documents."
+                    }),
             )
             .when(status == ConnectionStatus::Connecting, |this| {
                 this.child(
@@ -2272,7 +2321,7 @@ impl MongoPanel {
                             .small()
                             .w(px(72.))
                             .menu_width(px(100.))
-                            .accessibility_label("MongoDB page size"),
+                            .accessibility_label("Page size"),
                     ),
             )
             .child(
@@ -2602,7 +2651,10 @@ pub(crate) fn validate_document_json(input: &str) -> Result<(), String> {
 }
 
 /// Builds the result table of one page of Extended JSON documents.
-pub(crate) fn tabular_result_from_documents(documents: &[DocumentRow]) -> TabularResult {
+pub(crate) fn tabular_result_from_documents(
+    documents: &[DocumentRow],
+    kind: ServiceKind,
+) -> TabularResult {
     let parsed: Vec<Option<Map<String, Value>>> = documents
         .iter()
         .map(|row| match serde_json::from_str::<Value>(&row.relaxed) {
@@ -2648,7 +2700,7 @@ pub(crate) fn tabular_result_from_documents(documents: &[DocumentRow]) -> Tabula
                 .map(|key| {
                     map.as_ref()
                         .and_then(|map| map.get(key))
-                        .map(json_to_cell_value)
+                        .map(|value| json_to_cell_value(value, kind))
                         .unwrap_or(CellValue::Null)
                 })
                 .collect()
@@ -2658,8 +2710,10 @@ pub(crate) fn tabular_result_from_documents(documents: &[DocumentRow]) -> Tabula
     TabularResult::new(columns, rows)
 }
 
-/// Converts one relaxed Extended JSON value into a display cell.
-pub(crate) fn json_to_cell_value(value: &Value) -> CellValue {
+/// Converts one JSON value into a display cell.
+///
+/// Only MongoDB writes types such as `$date` as Extended JSON objects; elsewhere they are data.
+fn json_to_cell_value(value: &Value, kind: ServiceKind) -> CellValue {
     match value {
         Value::Null => CellValue::Null,
         Value::Bool(value) => CellValue::Bool(*value),
@@ -2676,10 +2730,12 @@ pub(crate) fn json_to_cell_value(value: &Value) -> CellValue {
         }
         Value::String(text) => CellValue::text(text.clone()),
         Value::Array(_) => CellValue::other(compact_json(value)),
-        Value::Object(map) => match format_ejson_typed(map) {
-            Some(rendered) => CellValue::other(rendered),
-            None => CellValue::other(compact_json(value)),
-        },
+        Value::Object(map) => {
+            let typed = (kind == ServiceKind::MongoDb)
+                .then(|| format_ejson_typed(map))
+                .flatten();
+            CellValue::other(typed.unwrap_or_else(|| compact_json(value)))
+        }
     }
 }
 
@@ -2930,7 +2986,7 @@ mod tests {
         }
 
         fn kind(&self) -> ServiceKind {
-            ServiceKind::MongoDb
+            self.profile.kind
         }
 
         fn read_only(&self) -> bool {
@@ -3105,13 +3161,14 @@ mod tests {
     }
 
     struct FakeDocumentFactory {
+        kind: ServiceKind,
         calls: Arc<DocCalls>,
     }
 
     #[async_trait]
     impl ProviderFactory for FakeDocumentFactory {
         fn kind(&self) -> ServiceKind {
-            ServiceKind::MongoDb
+            self.kind
         }
 
         async fn connect(
@@ -3157,6 +3214,7 @@ mod tests {
             test_support::install_services(
                 cx,
                 Arc::new(FakeDocumentFactory {
+                    kind: profile.kind,
                     calls: calls.clone(),
                 }),
             )
@@ -3206,6 +3264,7 @@ mod tests {
             test_support::install_services(
                 cx,
                 Arc::new(FakeDocumentFactory {
+                    kind: profile.kind,
                     calls: calls.clone(),
                 }),
             )
@@ -3329,7 +3388,7 @@ mod tests {
                 id: Some(r#"{"$oid":"def"}"#.to_string()),
             },
         ];
-        let result = tabular_result_from_documents(&documents);
+        let result = tabular_result_from_documents(&documents, ServiceKind::MongoDb);
         let columns: Vec<&str> = result
             .columns
             .iter()
@@ -3789,5 +3848,91 @@ mod tests {
         let finds = calls.finds.lock().unwrap();
         assert_eq!(finds.last().unwrap().limit, 25);
         assert_eq!(finds.last().unwrap().skip, 0);
+    }
+
+    fn elasticsearch_profile() -> ConnectionProfile {
+        let mut profile = profile(Environment::Dev, false);
+        profile.kind = ServiceKind::Elasticsearch;
+        profile
+    }
+
+    #[gpui_kit::test]
+    fn elasticsearch_searches_but_offers_no_editing(cx: &mut TestAppContext) {
+        let (panel, calls, vcx) =
+            build_panel(cx, elasticsearch_profile(), CollectionType::Collection);
+        run_find(vcx, &panel);
+        select_row(vcx, &panel, 0);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(calls.finds.lock().unwrap().len(), 1);
+        for hidden in [
+            "mongo-mode-aggregate",
+            "mongo-new",
+            "mongo-edit",
+            "mongo-delete",
+        ] {
+            assert!(vcx.debug_bounds(hidden).is_none(), "{hidden} is shown");
+        }
+        panel.read_with(vcx, |panel, cx| {
+            assert!(!panel.can_new_document());
+            assert!(!panel.can_edit_document(cx));
+            assert!(!panel.can_delete_document(cx));
+            assert_eq!(panel.agent_focus(), super::AgentFocus::General);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn elasticsearch_never_restores_the_pipeline_mode(cx: &mut TestAppContext) {
+        let (panel, _, vcx) = build_restored_panel(
+            cx,
+            elasticsearch_profile(),
+            false,
+            MongoTabMode::Aggregate,
+            "[]",
+        );
+        panel.read_with(vcx, |panel, _| assert_eq!(panel.mode(), MongoTabMode::Find));
+    }
+
+    #[gpui_kit::test]
+    fn only_elasticsearch_accepts_lists_for_sort_and_projection(cx: &mut TestAppContext) {
+        for (profile, accepted) in [
+            (elasticsearch_profile(), true),
+            (profile(Environment::Dev, false), false),
+        ] {
+            let (panel, _, vcx) = build_panel(cx, profile, CollectionType::Collection);
+            vcx.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    for (input, text) in [
+                        (&panel.sort_input, r#"[{"n":"asc"}]"#),
+                        (&panel.projection_input, "false"),
+                    ] {
+                        input.update(cx, |input, cx| input.set_value(text, window, cx));
+                    }
+                    assert_eq!(panel.validate_find_inputs(cx).is_ok(), accepted);
+                    panel
+                        .filter_input
+                        .update(cx, |input, cx| input.set_value("[]", window, cx));
+                    assert!(panel.validate_find_inputs(cx).is_err());
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn elasticsearch_objects_are_not_shown_as_mongodb_types() {
+        let documents = [DocumentRow {
+            canonical: String::new(),
+            relaxed: r#"{"info":{"$binary":{"label":"original"}}}"#.to_string(),
+            id: None,
+        }];
+        let cell = |kind| tabular_result_from_documents(&documents, kind).rows[0][0].clone();
+        assert_eq!(
+            cell(ServiceKind::Elasticsearch),
+            CellValue::other(r#"{"$binary":{"label":"original"}}"#)
+        );
+        assert_eq!(
+            cell(ServiceKind::MongoDb),
+            CellValue::other("BinData(00, ?)")
+        );
     }
 }
