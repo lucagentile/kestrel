@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use kestrel_core::{
     ApprovalKind, CollectionType, CoreError, DocumentFindRequest, DocumentPage, DocumentProvider,
-    Environment, ServiceKind,
+    Environment, ScopedConnection, ServiceKind,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -24,19 +24,30 @@ const FIND_TIMEOUT: Duration = Duration::from_secs(10);
 const FORBIDDEN_OPERATORS: [&str; 3] = ["$where", "$function", "$accumulator"];
 const ALLOWED_PROJECTION_OPERATORS: [&str; 3] = ["$slice", "$elemMatch", "$meta"];
 
+/// Resolves the connection that a tool call names, and refuses every service except MongoDB.
+///
+/// Other services are document providers too, but these tools speak MongoDB's query language.
+fn resolve_mongo(
+    args: &Value,
+    state: &Arc<ToolRunState>,
+    cancel: &CancellationToken,
+) -> Result<ScopedConnection, ToolError> {
+    let scoped = resolve_scoped(args, state)?;
+    if scoped.profile.kind == ServiceKind::MongoDb {
+        return Ok(scoped);
+    }
+    let error = CoreError::Provider(format!(
+        "connection `{}` is not a MongoDB connection",
+        scoped.alias
+    ));
+    Err(ToolError::from_core(error, cancel))
+}
+
 async fn provider_for(
-    scoped: &kestrel_core::ScopedConnection,
+    scoped: &ScopedConnection,
     state: &Arc<ToolRunState>,
     cancel: &CancellationToken,
 ) -> Result<Arc<dyn DocumentProvider>, ToolError> {
-    // Other services are document providers too, but these tools speak MongoDB's query language.
-    if scoped.profile.kind != ServiceKind::MongoDb {
-        let error = CoreError::Provider(format!(
-            "connection `{}` is not a MongoDB connection",
-            scoped.alias
-        ));
-        return Err(ToolError::from_core(error, cancel));
-    }
     state
         .sessions
         .document_for(scoped)
@@ -64,7 +75,7 @@ pub(crate) async fn list_databases(
     state: &Arc<ToolRunState>,
     cancel: &CancellationToken,
 ) -> Result<ToolOutput, ToolError> {
-    let scoped = resolve_scoped(args, state)?;
+    let scoped = resolve_mongo(args, state, cancel)?;
     let provider = provider_for(&scoped, state, cancel).await?;
     let mut databases = provider
         .list_databases()
@@ -89,7 +100,7 @@ pub(crate) async fn list_collections(
     state: &Arc<ToolRunState>,
     cancel: &CancellationToken,
 ) -> Result<ToolOutput, ToolError> {
-    let scoped = resolve_scoped(args, state)?;
+    let scoped = resolve_mongo(args, state, cancel)?;
     let database = required_string(args, "database")?;
     let filter = optional_string(args, "filter")?.map(|filter| filter.to_lowercase());
     let provider = provider_for(&scoped, state, cancel).await?;
@@ -143,7 +154,7 @@ pub(crate) async fn list_indexes(
     state: &Arc<ToolRunState>,
     cancel: &CancellationToken,
 ) -> Result<ToolOutput, ToolError> {
-    let scoped = resolve_scoped(args, state)?;
+    let scoped = resolve_mongo(args, state, cancel)?;
     let database = required_string(args, "database")?;
     let collection = required_string(args, "collection")?;
     let hide_partial_filter = state.policy.never_send_row_values;
@@ -363,7 +374,7 @@ pub(crate) async fn find(
     // forbidden.
     policy::ensure_row_values_allowed(&state.policy, "mongo_find").map_err(ToolError::Failed)?;
 
-    let scoped = resolve_scoped(args, state)?;
+    let scoped = resolve_mongo(args, state, cancel)?;
     let database = required_string(args, "database")?;
     let collection = required_string(args, "collection")?;
     let filter = validate_document_argument("filter", optional_string(args, "filter")?)?;

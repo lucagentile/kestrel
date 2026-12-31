@@ -96,6 +96,11 @@ fn password_is_optional_for(kind: ServiceKind, username: &str) -> bool {
     kind.allows_empty_password() && username.trim().is_empty()
 }
 
+/// Whether token sign-in of `kind` has no use for a username.
+fn hides_token_username(kind: ServiceKind) -> bool {
+    kind == ServiceKind::Elasticsearch
+}
+
 /// Whether the keyring entry referenced by an edited profile is known to exist.
 ///
 /// The secret value itself is never stored in the form; this state only distinguishes an
@@ -817,7 +822,7 @@ impl ConnectionFormData {
                 context: self.kube_context.trim().to_string(),
             },
             AuthKind::ApiToken => AuthMethod::ApiToken {
-                username: non_empty(username),
+                username: non_empty(username).filter(|_| !hides_token_username(self.kind)),
                 secret_key,
             },
             AuthKind::Credentials => AuthMethod::Credentials {
@@ -2387,14 +2392,20 @@ impl Render for ConnectionDialogView {
                 .gap_3()
                 .w_full()
                 .min_w_0()
+                .when(!hides_token_username(kind), |this| {
+                    this.child(labeled(
+                        "Username (optional)",
+                        Input::new(&self.inputs.username).w_full(),
+                        self.error_for(FormField::Username),
+                        cx,
+                    ))
+                })
                 .child(labeled(
-                    "Username (optional)",
-                    Input::new(&self.inputs.username).w_full(),
-                    self.error_for(FormField::Username),
-                    cx,
-                ))
-                .child(labeled(
-                    "Token",
+                    if kind == ServiceKind::Elasticsearch {
+                        "API key"
+                    } else {
+                        "Token"
+                    },
                     Input::new(&self.inputs.secret).w_full().mask_toggle(),
                     self.error_for(FormField::Secret),
                     cx,
@@ -3602,9 +3613,15 @@ mod tests {
         form.auth_kind = AuthKind::ApiToken;
         assert!(form.to_profile().is_err(), "an API key cannot be empty");
         form.set_secret("encoded-key");
-        let (profile, secret) = form.to_profile().expect("API key form");
-        assert_eq!(profile.auth.kind(), AuthKind::ApiToken);
+        let (_, secret) = form.to_profile().expect("API key form");
         assert_eq!(secret.as_deref(), Some("encoded-key"));
+
+        form.username = "left over from password sign-in".to_string();
+        let (profile, _) = form.to_profile().expect("API key form");
+        assert!(matches!(
+            profile.auth,
+            AuthMethod::ApiToken { username: None, .. }
+        ));
 
         form.host = "https://search.internal/?api_key=abc".to_string();
         let errors = form.to_profile().unwrap_err();
@@ -3637,6 +3654,7 @@ mod tests {
             );
 
             edit.auth_kind = chosen;
+            edit.username = "elastic".to_string();
             assert_eq!(edit.secret_placeholder(), "Password or token");
             let errors = edit.to_profile().unwrap_err();
             assert_eq!(errors[0].field, FormField::Secret);

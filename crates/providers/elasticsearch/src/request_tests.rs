@@ -8,11 +8,12 @@ use kestrel_core::{
     DocumentAggregateRequest, DocumentFindRequest, DocumentPage, Environment, InMemorySecretStore,
     ProviderFactory, SecretKey, SecretStore, ServiceKind, TlsMode,
 };
-use kestrel_provider_elasticsearch::{CLUSTER, ElasticsearchFactory};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+use crate::{CLUSTER, ElasticsearchFactory};
 
 const EMPTY_PAGE: &str = r#"{"took":1,"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}"#;
 const NO_MONITOR_PRIVILEGE: &str =
@@ -177,8 +178,12 @@ async fn a_search_goes_to_one_index_and_refuses_partial_results() {
         "{request}"
     );
 
-    for every_index in ["", "_all"] {
-        assert!(search(&server, find(every_index)).await.is_err());
+    for name in ["", "_all", ".", "..", "*", "logs-*", "orders,customers"] {
+        let result = search(&server, find(name)).await;
+        assert!(
+            matches!(result, Err(CoreError::Query(_))),
+            "{name}: {result:?}"
+        );
     }
     assert_eq!(server.requests().len(), 1);
 }

@@ -14,4 +14,7 @@ pub mod provider;
 pub mod search;
 pub mod target;
 
+#[cfg(test)]
+mod request_tests;
+
 pub use provider::{CLUSTER, ElasticsearchFactory, ElasticsearchProvider};

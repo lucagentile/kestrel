@@ -165,8 +165,7 @@ impl DocumentProvider for ElasticsearchProvider {
     }
 
     async fn find_documents(&self, request: DocumentFindRequest) -> CoreResult<DocumentPage> {
-        // An empty name or `_all` would search the whole cluster.
-        if request.collection.is_empty() || request.collection.starts_with('_') {
+        if !names_one_index(&request.collection) {
             return Err(CoreError::Query("choose an index to search".to_string()));
         }
         // Without this option, results from unavailable shards would be left out silently.
@@ -224,6 +223,14 @@ impl DocumentProvider for ElasticsearchProvider {
     ) -> CoreResult<bool> {
         Err(READ_ONLY)
     }
+}
+
+/// Whether `name` is one index, alias or data stream.
+///
+/// An empty name, `_all`, a wildcard or a list searches several indices, and URL normalization
+/// removes `.` and `..` from the path, which searches the whole cluster.
+fn names_one_index(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.starts_with('_') && !name.contains(['*', ','])
 }
 
 async fn until_cancelled<T>(

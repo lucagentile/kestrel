@@ -4944,7 +4944,7 @@ async fn mongo_find_rejects_forbidden_operators_before_provider_or_approval() {
 
 #[tokio::test]
 async fn mongo_tools_never_reach_an_elasticsearch_connection() {
-    let env = Environment::Dev;
+    let env = Environment::Prod;
     let state = Arc::new(Mutex::new(FakeMongoState::new(&["app"])));
     let factory = |kind| -> Arc<dyn ProviderFactory> {
         Arc::new(FakeMongoFactory {
@@ -4971,9 +4971,19 @@ async fn mongo_tools_never_reach_an_elasticsearch_connection() {
         )]),
         assistant_text("Not possible."),
     ]);
-    let request = make_request("Read users", scope, registry);
-    let (_, events) = run_with_events(transport, request, ToolCallingSupport::Native).await;
+    let mut request = make_request("Read users", scope, registry);
+    request.policy.never_send_row_values = false;
+    let run = run_with_events(transport, request, ToolCallingSupport::Native);
+    let (_, events) = tokio::time::timeout(std::time::Duration::from_secs(10), run)
+        .await
+        .expect("a refused connection must not wait for approval");
     assert!(failed_messages(&events)[0].contains("not a MongoDB connection"));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ApprovalRequired { .. })),
+        "a refused connection must not ask for approval first"
+    );
     let state = state.lock().unwrap();
     assert_eq!(state.find_calls, 0);
     assert!(state.connected_read_only.is_empty());
